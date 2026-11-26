@@ -105,12 +105,50 @@ async function refresh(token: CanvaToken): Promise<CanvaToken> {
 
 // Return a usable access token, refreshing first if it has (nearly) expired.
 // null means the user has not connected Canva yet.
+// A refresh Canva refuses (the connection was revoked or went stale) means the
+// account has to be connected again. That is "not connected", not a crash: the
+// caller then shows Connect / says so, instead of an empty 500.
 export async function getValidAccessToken(): Promise<string | null> {
   const token = await readCanvaToken();
   if (!token) return null;
   if (Date.now() < token.expiresAt) return token.accessToken;
-  const refreshed = await refresh(token);
-  return refreshed.accessToken;
+  try {
+    const refreshed = await refresh(token);
+    return refreshed.accessToken;
+  } catch (e) {
+    console.error('[canva] refresh failed, treating as not connected:', e);
+    return null;
+  }
+}
+
+// Canva's share links are now short: canva.com/d/<code>. They carry no design
+// id, and fetching them from a server hits Canva's bot wall (403), so the
+// redirect cannot be followed. The Connect API lists the account's designs with
+// these exact short links on them (urls.edit_url / urls.view_url), so match the
+// code there instead.
+const SHORT_D = /canva\.com\/d\/([A-Za-z0-9_-]+)/;
+
+async function designIdFromShortLink(code: string, accessToken: string): Promise<string | null> {
+  let continuation: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const params = new URLSearchParams({ ownership: 'any', sort_by: 'modified_descending', limit: '100' });
+    if (continuation) params.set('continuation', continuation);
+    const res = await fetch(`https://api.canva.com/rest/v1/designs?${params}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      continuation?: string;
+      items?: { id: string; urls?: { edit_url?: string; view_url?: string } }[];
+    };
+    for (const d of data.items ?? []) {
+      const links = [d.urls?.edit_url, d.urls?.view_url];
+      if (links.some(u => u && u.match(SHORT_D)?.[1] === code)) return d.id;
+    }
+    if (!data.continuation) return null;
+    continuation = data.continuation;
+  }
+  return null;
 }
 
 export async function isConnected(): Promise<boolean> {
@@ -131,10 +169,15 @@ export function designIdFromInput(input: string): string | null {
 // Resolve any Canva link (including short canva.link/... share links) to a
 // design id. Short links carry no id, so follow the redirect and read the id
 // from the final canva.com/design/<ID> URL.
-export async function resolveDesignId(input: string): Promise<string | null> {
+export async function resolveDesignId(input: string, accessToken?: string | null): Promise<string | null> {
   const direct = designIdFromInput(input);
   if (direct) return direct;
   const trimmed = input.trim();
+  const short = trimmed.match(SHORT_D);
+  if (short && accessToken) {
+    const found = await designIdFromShortLink(short[1], accessToken);
+    if (found) return found;
+  }
   if (/^https?:\/\//i.test(trimmed) && /canva\.(link|com|site)/i.test(trimmed)) {
     try {
       const res = await fetch(trimmed, {

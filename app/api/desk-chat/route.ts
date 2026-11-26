@@ -92,13 +92,13 @@ async function callModel(system: string, messages: unknown[], apiKey: string) {
  * nothing is written when it does.
  */
 async function importCanvaPages(link: string): Promise<string[]> {
-  const designId = await resolveDesignId(link);
-  if (!designId) {
-    throw new Error('I could not read a design from that link. Open it in Canva and copy the link from the address bar.');
-  }
   const token = await getValidAccessToken();
   if (!token) {
-    throw new Error('Canva is not connected right now, so I could not open the design.');
+    throw new Error('Canva needs connecting again. Open Previews, tap Connect Canva once, then send the link again.');
+  }
+  const designId = await resolveDesignId(link, token);
+  if (!designId) {
+    throw new Error('I could not read a design from that link. Open it in Canva and copy the link from the address bar.');
   }
   const pageUrls = await exportDesignPages(designId, token);
   const images: string[] = [];

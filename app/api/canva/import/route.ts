@@ -19,16 +19,18 @@ export async function POST(req: Request) {
   if (!isOwner()) return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
 
   const body = await req.json().catch(() => null);
-  const designId = await resolveDesignId(String(body?.link ?? ''));
+
+  // Token first: a short canva.com/d/ link can only be read through the account.
+  const token = await getValidAccessToken();
+  if (!token) return NextResponse.json({ error: 'not-connected' }, { status: 409 });
+
+  const designId = await resolveDesignId(String(body?.link ?? ''), token);
   if (!designId) {
     return NextResponse.json(
       { error: 'Could not read a design from that link. Open the design in Canva and copy the link from the address bar, then paste it here.' },
       { status: 400 },
     );
   }
-
-  const token = await getValidAccessToken();
-  if (!token) return NextResponse.json({ error: 'not-connected' }, { status: 409 });
 
   try {
     const pageUrls = await exportDesignPages(designId, token);
